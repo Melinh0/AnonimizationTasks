@@ -1,5 +1,5 @@
 {
     "columns_to_drop" : ["age", "bmi", "insurance", "random_data"],
-    "columns_to_anonymize" : ["name", "ethnicity"],
+    "columns_to_anonymize" : ["ethnicity"],
     "data_name" : "sepsis_icu_synthetic.csv"
 }

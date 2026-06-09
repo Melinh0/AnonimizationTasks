@@ -50,10 +50,8 @@ def process_data_payload(input_data):
     print(f"Arquivo anonimizado salvo em: {output_path}")
 
 if __name__ == "__main__":
-        # 1. Set up the argument parser
     parser = argparse.ArgumentParser(description="Load a specific file from the downloaded Sepsis dataset.")
     
-    # 2. Add the file argument (Required)
     parser.add_argument(
         '-f', '--file', 
         type=str, 
@@ -61,7 +59,6 @@ if __name__ == "__main__":
         help="The specific filename inside the dataset to load (e.g., dataset.csv)"
     )
     
-    # Parse the arguments from the command line
     args = parser.parse_line = parser.parse_args()
 
     with open(args.file, 'r') as f:

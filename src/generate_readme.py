@@ -1,5 +1,6 @@
 from pathlib import Path
-import hashlib
+import importlib.util
+import json
 import numpy as np
 import pandas as pd
 import matplotlib.pyplot as plt
@@ -12,35 +13,23 @@ from sklearn.linear_model import LogisticRegression
 from sklearn.model_selection import train_test_split
 from sklearn.pipeline import Pipeline
 from sklearn.preprocessing import OneHotEncoder, StandardScaler
-from diffprivlib.mechanisms import Laplace
 
 ROOT = Path(__file__).resolve().parents[1]
 DATA_DIR = ROOT / "data"
 REPORT_DIR = ROOT / "reports"
+CONFIG_PATH = ROOT / "src" / "anonimization.json"
 ORIGINAL_PATH = DATA_DIR / "sepsis_icu_synthetic.csv"
-ANON_PATH = ROOT / "anonymization" / "anonym_sepsis_icu_synthetic.csv"
-DROP_COLUMNS = ["age", "bmi", "insurance"]
-ANONYMIZE_COLUMNS = ["ethnicity"]
 
 
-def hash_text(value, salt, length=12):
-    digest = hashlib.sha256(f"{value}{salt}".encode("utf-8")).hexdigest()
-    return digest[:length]
+def load_json(path):
+    return json.loads(Path(path).read_text(encoding="utf-8"))
 
 
-def apply_drops(df):
-    return df.drop(columns=DROP_COLUMNS, errors="ignore")
-
-
-def build_anonymized_dataset():
-    df = load_dataset(ORIGINAL_PATH)
-    df = apply_drops(df)
-    for col in ANONYMIZE_COLUMNS:
-        if col in df.columns:
-            df[col] = df[col].astype(str).apply(lambda x: hash_text(x, f"{col}_salt"))
-    ANON_PATH.parent.mkdir(parents=True, exist_ok=True)
-    df.to_csv(ANON_PATH, index=False)
-    return df
+def import_anonymization_module(path):
+    spec = importlib.util.spec_from_file_location("anonimization", str(path))
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
 
 
 def load_dataset(path):
@@ -48,6 +37,10 @@ def load_dataset(path):
     if "subject_id" in df.columns:
         df = df.drop(columns=["subject_id"])
     return df
+
+
+def apply_drops(df, columns_to_drop):
+    return df.drop(columns=columns_to_drop, errors="ignore")
 
 
 def preprocess(df):
@@ -71,18 +64,20 @@ def select_features(X, y, feature_names):
     k = min(12, X.shape[1])
     selector = SelectKBest(mutual_info_classif, k=k).fit(X, y)
     mutual_scores = selector.scores_
-    mutual_top = np.argsort(mutual_scores)[::-1][:10]
+    mutual_top = selector.get_support(indices=True)
     logistic = LogisticRegression(penalty="l1", solver="liblinear", C=1.0, max_iter=500, random_state=42)
+    logistic.fit(X, y)
+    logistic_coef = np.abs(logistic.coef_[0])
+    logistic_top = np.argsort(logistic_coef)[::-1][:k]
     selector_l1 = SelectFromModel(logistic, threshold="median").fit(X, y)
-    logistic_coef = np.abs(selector_l1.estimator_.coef_[0])
+    l1_support = selector_l1.get_support()
     rf = RandomForestClassifier(n_estimators=100, random_state=42)
     rf.fit(X, y)
     rf_importance = rf.feature_importances_
-    rf_top = np.argsort(rf_importance)[::-1][:10]
-    l1_support = selector_l1.get_support()
+    rf_top = np.argsort(rf_importance)[::-1][:k]
     selected_indices = {
-        "mutual_info": selector.get_support(indices=True),
-        "l1_logistic": np.where(l1_support)[0],
+        "mutual_info": mutual_top,
+        "l1_logistic": logistic_top,
         "rf_importance": rf_top,
     }
     return {
@@ -94,6 +89,7 @@ def select_features(X, y, feature_names):
         "l1_logistic": {
             "scores": logistic_coef,
             "support": l1_support,
+            "top_indices": logistic_top,
         },
         "rf_importance": {
             "scores": rf_importance,
@@ -199,7 +195,7 @@ def plot_performance(original_report, anon_report):
     return path, df
 
 
-def render_markdown(performance_df, original_report, anon_report, top_path, perf_path):
+def render_markdown(performance_df, original_report, anon_report, top_path, perf_path, anon_path):
     method_labels = {
         "mutual_info": "Informação Mútua",
         "l1_logistic": "Regressão Logística L1",
@@ -220,7 +216,8 @@ def render_markdown(performance_df, original_report, anon_report, top_path, perf
         "3. Os gráficos e o README atualizado serão gerados automaticamente.",
         "## Dados usados",
         f"- Dataset original: `{ORIGINAL_PATH.relative_to(ROOT)}`",
-        f"- Dataset anonimizado: `{ANON_PATH.relative_to(ROOT)}`",
+        f"- Dataset anonimizado: `{anon_path.relative_to(ROOT)}`",
+        "Os dois datasets mantêm as mesmas colunas; o dataset anonimizado preserva o esquema e altera os valores das colunas exceto o rótulo `sepsis_label`.",
         "## Resultados principais",
         "O relatório compara seleções de features e desempenho de classificação entre os dois datasets.",
         "## Desempenho por método",
@@ -268,11 +265,11 @@ def render_markdown(performance_df, original_report, anon_report, top_path, perf
 
 def main():
     REPORT_DIR.mkdir(parents=True, exist_ok=True)
-    if not ORIGINAL_PATH.exists():
-        raise FileNotFoundError(f"Dataset não encontrado em {ORIGINAL_PATH}")
-    build_anonymized_dataset()
-    original_df = apply_drops(load_dataset(ORIGINAL_PATH))
-    anon_df = load_dataset(ANON_PATH)
+    config = load_json(CONFIG_PATH)
+    anonymization = import_anonymization_module(ROOT / "src" / "anonimization.py")
+    anon_path = anonymization.generate_anonymized_csv(config_path=CONFIG_PATH)
+    original_df = apply_drops(load_dataset(ORIGINAL_PATH), config["columns_to_drop"])
+    anon_df = apply_drops(load_dataset(anon_path), config["columns_to_drop"])
     X_orig, y_orig, names_orig = preprocess(original_df)
     X_anon, y_anon, names_anon = preprocess(anon_df)
     results_orig = select_features(X_orig, y_orig, names_orig)
@@ -281,7 +278,7 @@ def main():
     anon_report = build_report("Anonimizado", results_anon, X_anon, y_anon)
     top_path = plot_top_features(original_report, anon_report)
     perf_path, perf_df = plot_performance(original_report, anon_report)
-    render_markdown(perf_df, original_report, anon_report, top_path, perf_path)
+    render_markdown(perf_df, original_report, anon_report, top_path, perf_path, anon_path)
 
 
 if __name__ == "__main__":
